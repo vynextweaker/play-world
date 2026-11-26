@@ -1,4 +1,3 @@
-
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useEffect, useState } from 'react';
@@ -14,6 +13,7 @@ import {
 } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { supabase } from '../lib/supabase';
 
 const C = {
   bg: '#080D19', card: '#111B2D', light: '#192740',
@@ -59,25 +59,43 @@ export default function HomeScreen() {
   const [permission, requestPermission] = useCameraPermissions();
   const [loaded, setLoaded] = useState(false);
 
-  useEffect(() => {
-    async function loadData() {
-      try {
-        const saved = await AsyncStorage.getItem(STORAGE);
-        if (saved) {
-          const data = JSON.parse(saved);
-          setCurrency(data.currency ?? 'AED');
-          setBalance(data.balance ?? 2500);
-          setTransactions(data.transactions ?? []);
-          setTickets(data.tickets ?? []);
-          setUsername(data.username ?? 'Play World User');
-        }
-      } catch (e) {
-        console.log('Could not load saved data', e);
+ useEffect(() => {
+  async function loadData() {
+    try {
+      const saved = await AsyncStorage.getItem(STORAGE);
+
+      if (saved) {
+        const data = JSON.parse(saved);
+        setCurrency(data.currency ?? 'AED');
+        setBalance(data.balance ?? 2500);
+        setTransactions(data.transactions ?? []);
+        setUsername(data.username ?? 'Play World User');
       }
-      setLoaded(true);
+
+      const { data: onlineTickets, error } = await supabase
+        .from('tickets')
+        .select('ticket_id, ticket_type, title, destination, date');
+
+      if (error) throw error;
+
+      setTickets(
+        (onlineTickets ?? []).map(t => ({
+          id: t.ticket_id,
+          type: t.ticket_type,
+          title: t.title,
+          destination: t.destination,
+          date: t.date,
+        }))
+      );
+    } catch (e) {
+      console.log('Could not load data', e);
     }
-    loadData();
-  }, []);
+
+    setLoaded(true);
+  }
+
+  loadData();
+}, []);
 
   useEffect(() => {
     if (!loaded) return;
@@ -101,40 +119,87 @@ export default function HomeScreen() {
     Alert.alert('Credits added!', `${money(amount)} fictional credits added.`);
   };
 
-  const createTicket = () => {
-    if (!title.trim() || !destination.trim() || !date.trim()) {
-      Alert.alert('Missing details', 'Please fill in the title, destination and date.');
-      return;
-    }
-    const ticket: Ticket = {
-      id: Date.now().toString(),
-      title: title.trim(),
-      type: ticketType,
-      destination: destination.trim(),
-      date: date.trim(),
-    };
-    setTickets(old => [ticket, ...old]);
-    setTitle('');
-    setDestination('');
-    setDate('');
-    setSelectedTicket(ticket);
-    setPage('TicketDetail');
+   const createTicket = async () => {
+  if (!title.trim() || !destination.trim() || !date.trim()) {
+    Alert.alert('Missing details', 'Please fill in all fields.');
+    return;
+  }
+
+  const ticket: Ticket = {
+    id: Date.now().toString(),
+    title: title.trim(),
+    type: ticketType,
+    destination: destination.trim(),
+    date: date.trim(),
   };
+
+  const { error } = await supabase.from('tickets').insert({
+    ticket_id: ticket.id,
+    ticket_type: ticket.type,
+    title: ticket.title,
+    destination: ticket.destination,
+    date: ticket.date,
+  });
+
+  if (error) {
+    Alert.alert('Error', error.message);
+    return;
+  }
+
+  setTickets(old => [ticket, ...old]);
+  setTitle('');
+  setDestination('');
+  setDate('');
+  setSelectedTicket(ticket);
+  setPage('TicketDetail');
+};
 
   const ticketQR = (ticket: Ticket) =>
     `PLAYWORLD|${ticket.id}|${ticket.type}|${ticket.title}|${ticket.destination}|${ticket.date}`;
 
-  const scanCode = (data: string) => {
-    if (scanned) return;
-    setScanned(true);
-    setScanResult(data);
-    const parts = data.split('|');
-    const valid = parts.length === 6 &&
-      parts[0] === 'PLAYWORLD' &&
-      tickets.some(t => t.id === parts[1]);
-    setScanAccepted(valid);
+  const scanCode = async (data: string) => {
+  if (scanned) return;
+
+  setScanned(true);
+  setScanResult(data);
+
+  const parts = data.split('|');
+
+  if (parts.length !== 6 || parts[0] !== 'PLAYWORLD') {
+    setScanAccepted(false);
     setPage('ScanResult');
-  };
+    return;
+  }
+
+  const { data: foundTicket, error } = await supabase
+    .from('tickets')
+    .select('ticket_id, ticket_type, title, destination, date')
+    .eq('ticket_id', parts[1])
+    .maybeSingle();
+
+  if (error) {
+    Alert.alert('Scan error', error.message);
+    setScanned(false);
+    return;
+  }
+
+  if (foundTicket) {
+    const ticket: Ticket = {
+      id: foundTicket.ticket_id,
+      type: foundTicket.ticket_type,
+      title: foundTicket.title,
+      destination: foundTicket.destination,
+      date: foundTicket.date,
+    };
+
+    setSelectedTicket(ticket);
+    setScanAccepted(true);
+  } else {
+    setScanAccepted(false);
+  }
+
+  setPage('ScanResult');
+};
 
   const deleteTicket = (id: string) => {
     Alert.alert('Delete ticket?', 'This fictional ticket will be removed from your collection.', [
